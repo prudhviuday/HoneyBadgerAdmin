@@ -1,3 +1,4 @@
+import { MysteryDropPanel } from "./MysteryDropPanel";
 import { useEffect, useMemo, useState, type FormEvent } from "react";
 import type { SupabaseClient } from "@supabase/supabase-js";
 import { Activity, Building2, Clapperboard, Film, LayoutDashboard, LogOut, Plus, QrCode, RefreshCw, CalendarDays, Search, ShieldCheck, Copy, ExternalLink, X, Save, UserRound, Phone, Mail, Clock3, ListChecks, ClipboardList, MapPin } from "lucide-react";
@@ -315,6 +316,7 @@ export function ActivityTasksPanel({ db, campaigns, onRefresh }: { db: SupabaseC
   const eventCode = (event: RecordRow) => categories.find(item => item.id === Number(event.event_type_id))?.code || event.event_type || "Unknown activity";
 
   return <div className="activity-task-page">
+    <MysteryDropPanel db={db} campaigns={campaigns.map(c => ({ id: String(c.id), name: String(c.name) }))} />
     <div className="page-title"><div><p className="eyebrow">ADMIN / EVENT CONFIGURATION</p><h1>Activity & task management</h1><p>Create the activity categories, movie tasks and reward rules used by Honeybadger hunts.</p></div><div className="user-activity-icon"><ListChecks size={21}/></div></div>
     {error && <div className="error" role="status">{error}</div>}
     {notice && <div className="notice" role="status">{notice}</div>}
