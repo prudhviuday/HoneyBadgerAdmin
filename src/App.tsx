@@ -983,7 +983,7 @@ export default function App() {
       };
       const { data, error: insertError } = await db.from("locations")
         .insert(payload)
-        .select(DATA_COLUMNS["Campaign Locations"])
+        .select("*")
         .single();
       if (insertError || !data) throw insertError || new Error("No campaign location was returned.");
 
