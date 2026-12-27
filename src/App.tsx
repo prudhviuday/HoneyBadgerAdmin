@@ -107,6 +107,8 @@ export default function App() {
   const [returnToCampaignId, setReturnToCampaignId] = useState<string | null>(null);
   const [locationPickerSearch, setLocationPickerSearch] = useState("");
   const [qrDraft, setQrDraft] = useState<RecordRow>({});
+  const [showCreateQr, setShowCreateQr] = useState(false);
+  const [qrCreateDraft, setQrCreateDraft] = useState<RecordRow>({ campaign_id: "", purpose: "vendor", source_name: "", interaction_source_id: "", venue_id: "", hunt_id: "", inviter_user_id: "", referral_code: "" });
   const [qrFilters, setQrFilters] = useState({ purpose: "", campaign_id: "", venue_id: "", is_active: "" });
   const [taskSchema, setTaskSchema] = useState({ progress: false, verification: false });
   const [taskSchemaLoaded, setTaskSchemaLoaded] = useState(false);
@@ -819,6 +821,86 @@ export default function App() {
     setNotice("");
   }
 
+  async function createQr(e: FormEvent) {
+    e.preventDefault();
+    if (!db) return;
+
+    const campaignId = String(qrCreateDraft.campaign_id || "").trim();
+    const purpose = String(qrCreateDraft.purpose || "vendor");
+    const sourceId = String(qrCreateDraft.interaction_source_id || "").trim();
+    const sourceName = String(qrCreateDraft.source_name || "").trim();
+    const venueId = String(qrCreateDraft.venue_id || "").trim() || null;
+    const huntId = String(qrCreateDraft.hunt_id || "").trim() || null;
+    const inviterUserId = String(qrCreateDraft.inviter_user_id || "").trim();
+    const referralCode = String(qrCreateDraft.referral_code || "").trim() || null;
+
+    if (!campaignId) { setError("Choose a movie campaign."); return; }
+    if (purpose === "friend_invite" && !inviterUserId) { setError("Choose the Honeybadger user whose friend-invite QR you are creating."); return; }
+    if (purpose !== "friend_invite" && !sourceId && !sourceName) { setError("Enter a QR name / placement name, or select an existing interaction source."); return; }
+    if (purpose === "hunt_location" && !huntId) { setError("Choose the hunt / mission this QR belongs to."); return; }
+
+    setBusy(true);
+    setError("");
+    setNotice("");
+    try {
+      let result;
+      if (purpose === "friend_invite") {
+        result = await db.rpc("admin_create_friend_invite_qr", {
+          p_campaign_id: campaignId,
+          p_inviter_user_id: inviterUserId,
+          p_referral_code: referralCode,
+        });
+      } else {
+        result = await db.rpc("create_promotion_qr", {
+          p_campaign_id: campaignId,
+          p_purpose: purpose,
+          p_venue_id: venueId,
+          p_hunt_id: purpose === "hunt_location" ? huntId : null,
+          p_interaction_source_id: sourceId || null,
+          p_source_name: sourceId ? null : sourceName,
+        });
+      }
+
+      if (result.error) throw result.error;
+      const publicCode = String(result.data || "").trim();
+      if (!publicCode) throw new Error("The QR creation function did not return a public code.");
+
+      const { data: createdQr, error: qrError } = await db
+        .from("qr_codes")
+        .select(DATA_COLUMNS["QR Manager"])
+        .eq("public_code", publicCode)
+        .single();
+      if (qrError || !createdQr) throw qrError || new Error("The QR was created, but its record could not be loaded for preview.");
+
+      const { data: sourceRows, error: sourceError } = await db
+        .from("interaction_sources")
+        .select("id,name,source_type,points,reward_entries,campaign_id,is_active,location_id")
+        .order("name")
+        .limit(1000);
+      if (!sourceError) {
+        setRows(current => ({ ...current, "QR Sources": sourceRows || [] }));
+      }
+
+      const source = (sourceRows || []).find(item => String(item.id) === String(createdQr.interaction_source_id));
+      const createdCampaign = (rows.Campaigns || []).find(item => String(item.id) === String(campaignId));
+      const createdRow = {
+        ...createdQr,
+        source_name: source?.name || (purpose === "friend_invite" ? "Friend invitation" : sourceName),
+        display_name: createdQr.display_name || source?.name || (purpose === "friend_invite" ? "Friend invitation" : sourceName),
+        campaign_name: createdCampaign?.name || "",
+      };
+
+      await loadData(db, true);
+      setShowCreateQr(false);
+      openQrEditor(createdRow);
+      setNotice("QR code created successfully. Its image and public link are shown below.");
+    } catch (error: any) {
+      setError("Could not create QR: " + (error?.message || "Unexpected error."));
+    } finally {
+      setBusy(false);
+    }
+  }
+
   async function saveQr(e: FormEvent) {
     e.preventDefault();
     if (!db || !selectedQr) return;
@@ -866,10 +948,25 @@ export default function App() {
   if (!session || !isAdmin) return <div className="center"><form className="login-card" onSubmit={signIn}><div className="brand-icon"><Clapperboard/></div><p className="eyebrow">HONEYBADGER / CONTROL ROOM</p><h1>Admin sign in</h1><p>Sign in with an existing Supabase account that has administrator access.</p><label>Email<input type="email" value={email} onChange={e => setEmail(e.target.value)} required autoComplete="username"/></label><label>Password<input type="password" value={password} onChange={e => setPassword(e.target.value)} required autoComplete="current-password"/></label>{error && <div className="error">{error}</div>}<button className="button full" disabled={busy}>{busy ? "Checking…" : "Sign in securely"}</button><small><ShieldCheck size={14}/> Protected by Supabase Auth and admin-role verification</small></form></div>;
 
   return <div className="layout">
-    <aside className="sidebar"><div className="brand"><div className="brand-icon"><Clapperboard/></div><div><b>HONEYBADGER</b><small>ADMIN CONTROL ROOM</small></div></div><p className="eyebrow">WORKSPACE</p><nav>{sections.filter(s => !["Events & Hunts", "Leads", "User Activity"].includes(s.name)).map(s => <button key={s.name} className={section === s.name ? "nav active" : "nav"} onClick={() => { setSection(s.name); setSearch(""); setShowAdd(false); setEditingRecordId(null); setEditingLocationId(null); setReturnToCampaignId(null); setDraft({}); }}><s.icon size={17}/>{s.name}{s.table && <span>{total(s.name)}</span>}</button>)}</nav><div className="side-bottom"><i/> Supabase connected <button title="Sign out" onClick={() => db.auth.signOut()}><LogOut size={16}/></button></div></aside>
+    <aside className="sidebar"><div className="brand"><div className="brand-icon"><Clapperboard/></div><div><b>HONEYBADGER</b><small>ADMIN CONTROL ROOM</small></div></div><p className="eyebrow">WORKSPACE</p><nav>{sections.filter(s => !["Events & Hunts", "Leads", "User Activity"].includes(s.name)).map(s => <button key={s.name} className={section === s.name ? "nav active" : "nav"} onClick={() => { setSection(s.name); setSearch(""); setShowAdd(false); setShowCreateQr(false); setEditingRecordId(null); setEditingLocationId(null); setReturnToCampaignId(null); setDraft({}); }}><s.icon size={17}/>{s.name}{s.table && <span>{total(s.name)}</span>}</button>)}</nav><div className="side-bottom"><i/> Supabase connected <button title="Sign out" onClick={() => db.auth.signOut()}><LogOut size={16}/></button></div></aside>
     <main><header className="topbar"><span>Workspace / <b>{section}</b></span><div><span className="live">● LIVE DATA</span><button className="icon-button" title="Refresh data" onClick={() => { void loadData(); if (section === "QR Manager") { setLookupLoaded(current => ({ ...current, qr: false })); void loadQrLookups(db, true); } if (section === "Campaigns") { setLookupLoaded(current => ({ ...current, categories: false })); void loadActivityCategories(db, true); } }}><RefreshCw size={16}/></button><button className="icon-button" title="Sign out" onClick={() => db.auth.signOut()}><LogOut size={16}/></button></div></header>
-      <div className="content">{loadWarning && <div className="error" role="status">{loadWarning}</div>}<div className="page-title"><div><p className="eyebrow">HONEYBADGER / MANAGEMENT</p><h1>{section === "Overview" ? "Your movie universe." : section}</h1><p>{section === "Campaign Locations" ? "Campaign-specific map pins store coordinates, category and points. Search and reuse an existing pin across campaigns instead of entering its details again." : section === "Venues" ? "Reusable physical place records—create each mall, college, shop or theatre once. Campaign Locations are separate campaign-specific map pins that can link to a venue." : ["Movies", "Campaigns", "Clients"].includes(section) ? "Click a row in the table to edit the saved record. Campaigns also let you add and edit their locations." : "Manage the same live data used by the Honeybadger app."}</p></div>{["Movies","Clients","Campaigns","Venues","Campaign Locations","Activations","Leads","Invoices","Expenses"].includes(section) && <button className="button" onClick={() => { setError(""); setNotice(""); setEditingLocationId(null); setEditingRecordId(null); setReturnToCampaignId(null); setLocationPickerSearch(""); setDraft(section === "Movies" ? { title: "", language: "Tamil", active: true, client_id: "", poster_urls: [""] } : section === "Clients" ? { name: "", active: true, status: "active" } : section === "Campaigns" ? { name: "", active: true, movie_id: "", client_id: "", selected_task_keys: [], task_points: {} } : section === "Campaign Locations" ? { name: "", campaign_id: "", category: "shopping", venue_id: "", latitude: "", longitude: "", address: "", description: "", points: 20, is_active: true } : section === "Venues" ? { name: "", venue_type: "shop", city: "Chennai", state: "Tamil Nadu", active: true } : section === "Activations" ? { name: "", shop_code: "", campaign_id: "", venue_id: "", venue_name: "", active: true } : section === "Leads" ? { name: "", phone: "", email: "", campaign_id: "", activation_id: "", verified_via: "manual", consent_given: true } : section === "Invoices" ? { invoice_number: "", client_id: "", campaign_id: "", issue_date: new Date().toISOString().slice(0,10), due_date: "", amount: 0, tax_amount: 0, total_amount: 0, status: "draft", notes: "" } : { campaign_id: "", category: "", description: "", amount: 0, expense_date: new Date().toISOString().slice(0,10), vendor: "", notes: "" }); setShowAdd(true); }}><Plus size={16}/> Add {section === "Venues" ? "venue" : section === "Campaign Locations" ? "campaign location" : section.slice(0,-1).toLowerCase()}</button>}</div>
+      <div className="content">{loadWarning && <div className="error" role="status">{loadWarning}</div>}<div className="page-title"><div><p className="eyebrow">HONEYBADGER / MANAGEMENT</p><h1>{section === "Overview" ? "Your movie universe." : section}</h1><p>{section === "Campaign Locations" ? "Campaign-specific map pins store coordinates, category and points. Search and reuse an existing pin across campaigns instead of entering its details again." : section === "Venues" ? "Reusable physical place records—create each mall, college, shop or theatre once. Campaign Locations are separate campaign-specific map pins that can link to a venue." : ["Movies", "Campaigns", "Clients"].includes(section) ? "Click a row in the table to edit the saved record. Campaigns also let you add and edit their locations." : "Manage the same live data used by the Honeybadger app."}</p></div>{["Movies","Clients","Campaigns","Venues","Campaign Locations","Activations","Leads","Invoices","Expenses"].includes(section) && <button className="button" onClick={() => { setError(""); setNotice(""); setEditingLocationId(null); setEditingRecordId(null); setReturnToCampaignId(null); setLocationPickerSearch(""); setDraft(section === "Movies" ? { title: "", language: "Tamil", active: true, client_id: "", poster_urls: [""] } : section === "Clients" ? { name: "", active: true, status: "active" } : section === "Campaigns" ? { name: "", active: true, movie_id: "", client_id: "", selected_task_keys: [], task_points: {} } : section === "Campaign Locations" ? { name: "", campaign_id: "", category: "shopping", venue_id: "", latitude: "", longitude: "", address: "", description: "", points: 20, is_active: true } : section === "Venues" ? { name: "", venue_type: "shop", city: "Chennai", state: "Tamil Nadu", active: true } : section === "Activations" ? { name: "", shop_code: "", campaign_id: "", venue_id: "", venue_name: "", active: true } : section === "Leads" ? { name: "", phone: "", email: "", campaign_id: "", activation_id: "", verified_via: "manual", consent_given: true } : section === "Invoices" ? { invoice_number: "", client_id: "", campaign_id: "", issue_date: new Date().toISOString().slice(0,10), due_date: "", amount: 0, tax_amount: 0, total_amount: 0, status: "draft", notes: "" } : { campaign_id: "", category: "", description: "", amount: 0, expense_date: new Date().toISOString().slice(0,10), vendor: "", notes: "" }); setShowAdd(true); }}><Plus size={16}/> Add {section === "Venues" ? "venue" : section === "Campaign Locations" ? "campaign location" : section.slice(0,-1).toLowerCase()}</button>}{section === "QR Manager" && <button className="button" onClick={() => { setSelectedQr(null); setError(""); setNotice(""); setQrCreateDraft({ campaign_id: (rows.Campaigns || []).find(c => c.active !== false)?.id || "", purpose: "vendor", source_name: "", interaction_source_id: "", venue_id: "", hunt_id: "", inviter_user_id: "", referral_code: "" }); setShowCreateQr(true); }}><QrCode size={16}/> Create QR</button>}</div>
       {error && <div className="error">{error}</div>}{notice && <div className="notice">{notice}</div>}
+      {section === "QR Manager" && showCreateQr && <form className="add-form" onSubmit={createQr}>
+        <div className="qr-editor-head"><div><p className="eyebrow">QR MANAGER / NEW CODE</p><h2>Create a QR code</h2><p>Generate a public movie-promotion QR and preview its printable image after saving.</p></div><button type="button" className="icon-button" title="Close form" onClick={() => setShowCreateQr(false)}><X size={18}/></button></div>
+        <label>Movie campaign <span className="required-mark">Required</span><select required value={qrCreateDraft.campaign_id || ""} onChange={e => setQrCreateDraft({...qrCreateDraft,campaign_id:e.target.value,interaction_source_id:"",hunt_id:""})}><option value="">Choose an active movie campaign…</option>{(rows.Campaigns || []).filter(campaign => campaign.active !== false).map(campaign => { const movie = (rows.Movies || []).find(item => item.id === campaign.movie_id); return <option key={campaign.id} value={campaign.id}>{movie?.title || "Movie"} · {campaign.name}</option>; })}</select><small className="field-help">Only active campaigns should be used. The database also verifies that the campaign is linked to an active movie.</small></label>
+        <label>QR purpose <span className="required-mark">Required</span><select value={qrCreateDraft.purpose || "vendor"} onChange={e => setQrCreateDraft({...qrCreateDraft,purpose:e.target.value,interaction_source_id:"",hunt_id:"",venue_id:"",inviter_user_id:"",referral_code:""})}><option value="vendor">Vendor / shop</option><option value="mall">Mall</option><option value="hunt_location">Hunt location</option><option value="general">General promotion</option><option value="friend_invite">Friend invitation</option></select></label>
+        {qrCreateDraft.purpose === "friend_invite" ? <>
+          <label>Inviter user <span className="required-mark">Required</span><select required value={qrCreateDraft.inviter_user_id || ""} onChange={e => setQrCreateDraft({...qrCreateDraft,inviter_user_id:e.target.value})}><option value="">Choose a Honeybadger user…</option>{(rows["QR Profiles"] || []).map(profile => <option key={profile.user_id} value={profile.user_id}>{profile.display_name || profile.user_id}</option>)}</select></label>
+          <label>Referral code (optional)<input value={qrCreateDraft.referral_code || ""} onChange={e => setQrCreateDraft({...qrCreateDraft,referral_code:e.target.value})} placeholder="Leave blank to use or create the user's active code"/><small className="field-help">The admin referral function reuses the user's active campaign code or creates one when needed.</small></label>
+        </> : <>
+          <label>Existing interaction source (optional)<select value={qrCreateDraft.interaction_source_id || ""} onChange={e => setQrCreateDraft({...qrCreateDraft,interaction_source_id:e.target.value})}><option value="">Create a new source for this QR</option>{(rows["QR Sources"] || []).filter(source => String(source.campaign_id) === String(qrCreateDraft.campaign_id) && source.is_active !== false).map(source => <option key={source.id} value={source.id}>{source.name} · {source.source_type} · {source.points} pts</option>)}</select><small className="field-help">Choose an existing source to attach this QR to it, or leave blank to create a source automatically.</small></label>
+          {!qrCreateDraft.interaction_source_id && <label>QR name / placement name <span className="required-mark">Required</span><input required maxLength={120} value={qrCreateDraft.source_name || ""} onChange={e => setQrCreateDraft({...qrCreateDraft,source_name:e.target.value})} placeholder="e.g. Sri Murugan Tea Stall – T. Nagar"/></label>}
+          {qrCreateDraft.purpose === "hunt_location" && <label>Hunt / mission <span className="required-mark">Required</span><select required value={qrCreateDraft.hunt_id || ""} onChange={e => setQrCreateDraft({...qrCreateDraft,hunt_id:e.target.value})}><option value="">Choose an active mission…</option>{(rows["Events & Hunts"] || []).filter(hunt => String(hunt.campaign_id) === String(qrCreateDraft.campaign_id) && hunt.is_active !== false).map(hunt => <option key={hunt.id} value={hunt.id}>{hunt.name}</option>)}</select></label>}
+          <label>Venue / shop / mall (optional)<select value={qrCreateDraft.venue_id || ""} onChange={e => setQrCreateDraft({...qrCreateDraft,venue_id:e.target.value})}><option value="">No venue linked</option>{(rows.Venues || []).filter(venue => venue.active !== false).map(venue => <option key={venue.id} value={venue.id}>{venue.name}{venue.city ? " · " + venue.city : ""}</option>)}</select><small className="field-help">A venue is linked to this campaign QR. If a matching campaign map point exists, the QR will use it too.</small></label>
+        </>}
+        <div className="form-actions"><button type="button" className="secondary" disabled={busy} onClick={() => setShowCreateQr(false)}>Cancel</button><button className="button" disabled={busy || !(rows.Campaigns || []).some(campaign => campaign.id === qrCreateDraft.campaign_id && campaign.active !== false)}><QrCode size={15}/>{busy ? "Creating…" : "Create QR code"}</button></div>
+      </form>}
       {section === "Users" ? <UsersPanel db={db} campaigns={(rows.Campaigns || []).map(item => ({ id: String(item.id), name: String(item.name || "") }))} activations={(rows.Activations || []).map(item => ({ id: String(item.id), campaign_id: String(item.campaign_id), name: String(item.name || ""), shop_code: item.shop_code, active: item.active }))} /> : section === "Activity & Tasks" ? <ActivityTasksPanel db={db} campaigns={rows.Campaigns || []} onRefresh={loadData} /> : section === "Overview" ? <><div className="hero"><span className="eyebrow">SYSTEM OVERVIEW</span><h2>Every campaign.<br/><em>One command centre.</em></h2><p>Manage movie records, campaigns, events, partner venues and QR codes connected to your production marketing.</p></div><div className="stats">{[{name:"Movies",icon:Film},{name:"Campaigns",icon:Activity},{name:"Venues",icon:Building2},{name:"Campaign Locations",icon:MapPin},{name:"QR Manager",icon:QrCode},{name:"Activations",icon:ClipboardList},{name:"Users",icon:UserRound},{name:"Invoices",icon:Save},{name:"Expenses",icon:Activity},{name:"Activity & Tasks",icon:ListChecks}].map(s=><button className="stat" key={s.name} onClick={() => setSection(s.name as Section)}><s.icon size={18}/><span>{s.name}</span><b>{s.name === "Users" ? total("Leads") : total(s.name)}</b></button>)}</div><div className="panel"><h3>Recent movies</h3><DataTable rows={(rows.Movies || []).slice(0,8)} columns={columns.Movies}/></div></> : <>
       {showAdd && <form className="add-form" onSubmit={addRecord}>
         <h3>{editingLocationId && section === "Campaign Locations" ? "Edit campaign location" : section === "Campaign Locations" ? "Add location to a campaign" : editingRecordId && section === "Movies" ? "Edit movie" : editingRecordId && section === "Clients" ? "Edit client / production company" : editingRecordId && section === "Campaigns" ? "Edit campaign" : editingRecordId && section === "Venues" ? "Edit venue" : editingRecordId && section === "Activations" ? "Edit activation" : editingRecordId && section === "Leads" ? "Edit lead" : editingRecordId && section === "Invoices" ? "Edit invoice" : editingRecordId && section === "Expenses" ? "Edit expense" : section === "Venues" ? "New venue" : section === "Clients" ? "New client / production company" : section === "Campaigns" ? "New movie campaign" : section === "Activations" ? "New activation" : section === "Leads" ? "New lead" : section === "Invoices" ? "New invoice" : section === "Expenses" ? "New expense" : "New movie"}</h3>
