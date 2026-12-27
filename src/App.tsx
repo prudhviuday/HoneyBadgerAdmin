@@ -3,8 +3,9 @@ import { createClient, type SupabaseClient } from "@supabase/supabase-js";
 import { Activity, Building2, Clapperboard, Film, LayoutDashboard, LogOut, Plus, QrCode, RefreshCw, CalendarDays, Search, ShieldCheck, Copy, ExternalLink, X, Save, UserRound, Phone, Mail, Clock3, ListChecks, ClipboardList, MapPin } from "lucide-react";
 import "./styles.css";
 import { ActivityTasksPanel, UsersPanel } from "./AdminPanels";
+import { GoogleLocationPicker, type GooglePlaceSelection } from "./GoogleLocationPicker";
 
-type Config = { url?: string; anonKey?: string };
+type Config = { url?: string; anonKey?: string; googleMapsApiKey?: string };
 type RecordRow = Record<string, any>;
 type Section = "Overview" | "Movies" | "Clients" | "Campaigns" | "Events & Hunts" | "Venues" | "Campaign Locations" | "QR Manager" | "Activations" | "Leads" | "Invoices" | "Expenses" | "User Activity" | "Users" | "Activity & Tasks";
 const sections: { name: Section; icon: typeof Film; table?: string }[] = [
@@ -59,7 +60,7 @@ const DATA_COLUMNS: Record<string, string> = {
   Clients: "id,name,contact_person,phone,email,address,city,state,notes,status,active,created_at",
   Campaigns: "id,name,media_url,terms_url,active,created_at,client_id,movie_id",
   Venues: "id,name,address,city,state,pincode,venue_type,contact_person,phone,email,active,notes,created_at,latitude,longitude",
-  "Campaign Locations": "id,campaign_id,name,category,description,latitude,longitude,address,points,is_active,created_at,venue_id",
+  "Campaign Locations": "id,campaign_id,name,category,description,latitude,longitude,address,points,is_active,created_at,venue_id,google_place_id,google_maps_url",
   "QR Manager": "id,campaign_id,interaction_source_id,qr_type,is_active,starts_at,expires_at,max_uses,use_count,created_at,purpose,public_code,venue_id,inviter_user_id,referral_code,hunt_id,display_name,short_code",
   Activations: "id,campaign_id,name,shop_code,venue_name,created_at,venue_id,active",
   Leads: "id,campaign_id,activation_id,name,phone,email,verified_via,consent_given,consent_at,created_at",
@@ -108,6 +109,7 @@ export default function App() {
   const [locationPickerSearch, setLocationPickerSearch] = useState("");
   const [qrDraft, setQrDraft] = useState<RecordRow>({});
   const [showCreateQr, setShowCreateQr] = useState(false);
+  const [showQrLocationPicker, setShowQrLocationPicker] = useState(false);
   const [qrCreateDraft, setQrCreateDraft] = useState<RecordRow>({ campaign_id: "", location_id: "", purpose: "vendor", source_name: "", interaction_source_id: "", venue_id: "", hunt_id: "", inviter_user_id: "", referral_code: "" });
   const [qrFilters, setQrFilters] = useState({ purpose: "", campaign_id: "", venue_id: "", is_active: "" });
   const [taskSchema, setTaskSchema] = useState({ progress: false, verification: false });
@@ -447,6 +449,8 @@ export default function App() {
       payload.venue_id = emptyToNull(payload.venue_id);
       payload.description = emptyToNull(payload.description);
       payload.address = emptyToNull(payload.address);
+      payload.google_place_id = emptyToNull(payload.google_place_id);
+      payload.google_maps_url = emptyToNull(payload.google_maps_url);
       payload.is_active = payload.is_active !== false;
       delete payload.id;
       delete payload.created_at;
@@ -583,6 +587,8 @@ export default function App() {
       points,
       is_active: true,
       venue_id: source.venue_id || null,
+      google_place_id: source.google_place_id || null,
+      google_maps_url: source.google_maps_url || null,
     };
     if (!payload.name) { setError("The saved map point has no name and cannot be reused."); return; }
     setBusy(true); setError(""); setNotice("");
@@ -616,6 +622,21 @@ export default function App() {
     setLocationPickerSearch("");
     setError("");
     setNotice("Saved campaign locations are now visible in the movie campaign editor.");
+  }
+
+  function applyGoogleLocationToDraft(place: GooglePlaceSelection) {
+    setDraft(current => ({
+      ...current,
+      name: place.name || current.name || "",
+      address: place.address || current.address || "",
+      latitude: String(place.latitude),
+      longitude: String(place.longitude),
+      google_place_id: place.placeId || null,
+      google_maps_url: place.mapsUrl,
+      venue_id: current.venue_id || "",
+    }));
+    setNotice("Google Maps place loaded. Review the name/category and save this campaign location.");
+    setError("");
   }
 
   function useVenueDetails(venue: RecordRow) {
@@ -923,6 +944,63 @@ export default function App() {
       setNotice("QR code created successfully. Its image and public link are shown below.");
     } catch (error: any) {
       setError("Could not create QR: " + (error?.message || "Unexpected error."));
+    } finally {
+      setBusy(false);
+    }
+  }
+
+  async function addGoogleLocationToQr(place: GooglePlaceSelection) {
+    if (!db) return;
+    const campaignId = String(qrCreateDraft.campaign_id || "").trim();
+    if (!campaignId || !(rows.Campaigns || []).some(campaign => String(campaign.id) === campaignId)) {
+      setError("Choose the movie campaign before adding a Google Maps location.");
+      return;
+    }
+    if (!Number.isFinite(place.latitude) || !Number.isFinite(place.longitude)) {
+      setError("Google Maps did not provide valid pin coordinates.");
+      return;
+    }
+    const category = qrCreateDraft.purpose === "mall" ? "mall"
+      : qrCreateDraft.purpose === "vendor" ? "shopping"
+      : qrCreateDraft.purpose === "hunt_location" ? "public" : "other";
+    setBusy(true);
+    setError("");
+    setNotice("");
+    try {
+      const payload = {
+        campaign_id: campaignId,
+        name: place.name,
+        category,
+        description: null,
+        latitude: place.latitude,
+        longitude: place.longitude,
+        address: place.address || null,
+        google_place_id: place.placeId || null,
+        google_maps_url: place.mapsUrl,
+        points: 20,
+        is_active: true,
+        venue_id: null,
+      };
+      const { data, error: insertError } = await db.from("locations")
+        .insert(payload)
+        .select(DATA_COLUMNS["Campaign Locations"])
+        .single();
+      if (insertError || !data) throw insertError || new Error("No campaign location was returned.");
+
+      setRows(current => ({
+        ...current,
+        "Campaign Locations": [data as unknown as RecordRow, ...(current["Campaign Locations"] || []).filter(item => String(item.id) !== String(data.id))],
+      }));
+      setQrCreateDraft(current => ({
+        ...current,
+        location_id: data.id,
+        interaction_source_id: "",
+        source_name: String(current.source_name || "").trim() || place.name,
+      }));
+      setShowQrLocationPicker(false);
+      setNotice("Added " + place.name + " to this campaign. It is now selected for this QR.");
+    } catch (error: any) {
+      setError("Could not save this Google Maps location: " + (error?.message || "Unexpected error."));
     } finally {
       setBusy(false);
     }
