@@ -10,8 +10,9 @@ In the Cloudflare dashboard, open the `honeybadgeradmin` Worker and add these ru
 
 - `VITE_SUPABASE_URL` — the existing Honeybadger Supabase project URL
 - `VITE_SUPABASE_ANON_KEY` — the project's public anon/publishable key
+- `GOOGLE_MAPS_BROWSER_API_KEY` — optional Google Maps JavaScript browser key for in-form place autocomplete. Restrict it to the admin website HTTP referrer and enable only the Maps JavaScript API and Places API (New). This value is returned by `/api/config` for the browser widget; never use an unrestricted key. When unset, full Google Maps links and supported short links can still be pasted.
 
-Redeploy the Worker after changing variables. Verify `/api/config` returns JSON with non-empty `url` and `anonKey` values. Those are public browser credentials; **never use a Supabase service-role or secret key**.
+Redeploy the Worker after changing variables. Verify `/api/config` returns JSON with non-empty `url` and `anonKey` values. It also returns `googleMapsApiKey` when the optional restricted browser key is configured. Those are public browser credentials; **never use a Supabase service-role or secret key**.
 
 ## Local development
 
