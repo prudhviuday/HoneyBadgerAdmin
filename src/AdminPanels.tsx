@@ -41,6 +41,8 @@ export function ActivityTasksPanel({ db, campaigns, onRefresh }: { db: SupabaseC
   const [uiComponentOptions, setUiComponentOptions] = useState<UiComponentOption[]>(fallbackUiComponents);
   const [verificationAction, setVerificationAction] = useState("event_progress");
   const [verificationConfigText, setVerificationConfigText] = useState("{}");
+  const [quizSettingsText, setQuizSettingsText] = useState("");
+  const [quizLoading, setQuizLoading] = useState(false);
   const [uiComponent, setUiComponent] = useState("generic");
   const [uiConfigText, setUiConfigText] = useState("{}");
   const [taskStartsAt, setTaskStartsAt] = useState("");
@@ -143,6 +145,21 @@ export function ActivityTasksPanel({ db, campaigns, onRefresh }: { db: SupabaseC
     const targetNumber = Number(target), pointsNumber = Number(points), entriesNumber = Number(entries);
     const selectedCategory = categories.find(item => item.id === Number(activityTypeId));
     const selectedVerifier = verificationOptions.find(option => option.key === verificationAction);
+    const movieModes: Record<string, { category: string; distinct: boolean }> = {
+      trailer_watch: { category: "trailer_watch_verified", distinct: false },
+      movie_quiz: { category: "quiz_submission_verified", distinct: false },
+      engaged_referral: { category: "engaged_referral_verified", distinct: true },
+    };
+    const movieMode = movieModes[verificationAction];
+    if (movieMode && (selectedCategory?.code !== movieMode.category || uiComponent !== verificationAction
+        || (movieMode.distinct ? progressMode !== "distinct_entities" : targetNumber !== 1))) {
+      setError("Use the matching activity category, progress rule and task action from the movie activity preset."); return;
+    }
+    let quizSettings: unknown;
+    if (verificationAction === "movie_quiz") {
+      try { quizSettings = JSON.parse(quizSettingsText); }
+      catch { setError("Enter valid private quiz settings before saving."); return; }
+    }
     if (taskStartsAt && taskEndsAt && new Date(taskEndsAt).getTime() <= new Date(taskStartsAt).getTime()) {
       setError("Task end time must be later than its start time."); return;
     }
@@ -215,7 +232,12 @@ export function ActivityTasksPanel({ db, campaigns, onRefresh }: { db: SupabaseC
       payload.ui_config = parsedUiConfig;
     }
     let saveError: { message: string } | null = null;
-    if (editingTaskId) {
+    if (verificationAction === "movie_quiz") {
+      const { error } = await db.rpc("save_movie_quiz_task", {
+        p_task_id: editingTaskId, p_task: payload, p_quiz: quizSettings,
+      });
+      saveError = error;
+    } else if (editingTaskId) {
       const { error } = await db.from("missions").update(payload).eq("id", editingTaskId);
       saveError = error;
     } else {
@@ -228,13 +250,32 @@ export function ActivityTasksPanel({ db, campaigns, onRefresh }: { db: SupabaseC
       setEditingTaskId(null);
       setTaskName(""); setTaskDescription(""); setTarget("3"); setPoints("50"); setEntries("0");
       setVerificationAction("event_progress"); setVerificationConfigText("{}"); setUiComponent("generic"); setUiConfigText("{}");
+      setQuizSettingsText("");
       setTaskStartsAt(""); setTaskEndsAt("");
       await refresh(); await onRefresh();
     }
     setSaving(false);
   }
 
+  useEffect(() => {
+    if (!editingTaskId || verificationAction !== "movie_quiz") {
+      setQuizLoading(false);
+      return;
+    }
+    let active = true;
+    setQuizLoading(true);
+    void db.from("campaign_quiz_settings").select("questions,min_correct,max_attempts")
+      .eq("task_id", editingTaskId).maybeSingle().then(({ data, error }) => {
+        if (!active) return;
+        if (error) setError("Could not load the private quiz settings: " + error.message);
+        setQuizSettingsText(data ? JSON.stringify(data, null, 2) : "");
+        setQuizLoading(false);
+      });
+    return () => { active = false; };
+  }, [db, editingTaskId, verificationAction]);
+
   function editTask(task: TaskRow) {
+    setQuizSettingsText("");
     setEditingTaskId(task.id);
     setTaskName(task.name || "");
     setTaskDescription(task.description || "");
@@ -253,6 +294,7 @@ export function ActivityTasksPanel({ db, campaigns, onRefresh }: { db: SupabaseC
     document.querySelector(".activity-task-grid-bottom")?.scrollIntoView({ behavior: "smooth", block: "start" });
   }
   function cancelTaskEdit() {
+    setQuizSettingsText("");
     setEditingTaskId(null); setTaskName(""); setTaskDescription(""); setTarget("3"); setPoints("50"); setEntries("0");
     setVerificationAction("event_progress"); setVerificationConfigText("{}"); setUiComponent("generic"); setUiConfigText("{}");
     setTaskStartsAt(""); setTaskEndsAt(""); setError(""); setNotice("");
@@ -341,6 +383,30 @@ export function ActivityTasksPanel({ db, campaigns, onRefresh }: { db: SupabaseC
               setVerificationConfigText(JSON.stringify({ kind: "vr_booth", qr_ids: [] }, null, 2));
             }}>Use VR booth rules</button>
           </div>}
+          {uiComponentOptions.some(option => option.key === "movie_quiz") && !editingTaskId && <div className="form-actions">
+            {([
+              ["trailer_watch", "trailer_watch_verified", "1", "Watch trailer"],
+              ["movie_quiz", "quiz_submission_verified", "1", "Movie quiz"],
+              ["engaged_referral", "engaged_referral_verified", "3", "Refer three friends"],
+            ] as const).map(([mode, category, count, title]) => (
+              <button key={mode} type="button" className="secondary" onClick={() => {
+                setTaskName(title); setVerificationAction(mode); setUiComponent(mode); setTarget(count);
+                setProgressMode(mode === "engaged_referral" ? "distinct_entities" : "event_count");
+                setActivityTypeId(String(categories.find(item => item.code === category)?.id ?? ""));
+                setVerificationConfigText(mode === "trailer_watch" ? '{"watch_seconds":30}' : "{}");
+                setQuizSettingsText(mode === "movie_quiz" ? JSON.stringify({
+                  questions: [{ prompt: "", options: ["", ""], correct_option: 0 }],
+                  min_correct: 0, max_attempts: 1,
+                }, null, 2) : "");
+              }}>{title}</button>
+            ))}
+          </div>}
+          {verificationAction === "movie_quiz" && <label>Private quiz settings
+            <textarea rows={10} value={quizSettingsText} disabled={quizLoading}
+              onChange={event => setQuizSettingsText(event.target.value)} spellCheck={false} />
+            <small className="activity-task-help">Use zero-based correct_option indexes. Set min_correct to 0 for participation. These answers are stored separately from fan-visible settings.</small>
+          </label>}
+          {verificationAction === "trailer_watch" && <small className="activity-task-help">Set the movie trailer to a direct HTTPS MP4, WebM or Ogg file. Choose a watch_seconds target no longer than the clip.</small>}
           <label>Verifier settings (JSON)<textarea value={verificationConfigText} onChange={e => setVerificationConfigText(e.target.value)} rows={3} spellCheck={false} placeholder='{"purpose":"vendor","venue_id":"...","scan_lookback_seconds":120}' /></label>
           <small className="activity-task-help">Optional settings narrow the server-verified evidence; they do not prove completion.</small>
           <label>UI settings (JSON)<textarea value={uiConfigText} onChange={e => setUiConfigText(e.target.value)} rows={3} spellCheck={false} placeholder='{"url":"https://...","button_label":"Watch trailer"}' /></label>
