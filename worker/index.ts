@@ -47,14 +47,26 @@ export default {
           throw new Error("Only Google Maps short links can be expanded.");
         }
 
-        const response = await fetch(source.toString(), {
-          method: "GET",
-          redirect: "follow",
-          headers: { "User-Agent": "Mozilla/5.0 (compatible; HoneybadgerAdmin/1.0)" },
-        });
-        const resolved = new URL(response.url || source.toString());
+        let current = source;
+        let response: Response | null = null;
+        for (let redirectCount = 0; redirectCount <= 5; redirectCount += 1) {
+          response = await fetch(current.toString(), {
+            method: "GET",
+            redirect: "manual",
+            headers: { "User-Agent": "Mozilla/5.0 (compatible; HoneybadgerAdmin/1.0)" },
+          });
+          if (![301, 302, 303, 307, 308].includes(response.status)) break;
+          const location = response.headers.get("Location");
+          await response.body?.cancel();
+          if (!location || redirectCount === 5) throw new Error("The Google Maps short link has too many or invalid redirects.");
+          current = new URL(location, current);
+          if (current.protocol !== "https:" || !GOOGLE_MAPS_HOSTS.has(current.hostname.toLowerCase())) {
+            throw new Error("The Maps short link redirected outside Google Maps.");
+          }
+        }
+        if (!response) throw new Error("Google Maps did not return a response.");
         await response.body?.cancel();
-        if (!GOOGLE_MAPS_HOSTS.has(resolved.hostname.toLowerCase())) {
+        if (!GOOGLE_MAPS_HOSTS.has(current.hostname.toLowerCase())) {
           throw new Error("The short link did not resolve to a Google Maps destination.");
         }
         if (!response.ok) throw new Error("Google Maps returned HTTP " + response.status + ".");
