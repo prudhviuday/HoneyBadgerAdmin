@@ -72,7 +72,7 @@ export default {
         if (!response.ok) throw new Error("Google Maps returned HTTP " + response.status + ".");
 
         return Response.json(
-          { resolvedUrl: resolved.toString() },
+          { resolvedUrl: current.toString() },
           { headers: { "Cache-Control": "no-store" } },
         );
       } catch (error: any) {
