@@ -1,4 +1,4 @@
-import { useEffect, useMemo, useState, type FormEvent } from "react";
+import { useEffect, useMemo, useState, useRef, type FormEvent } from "react";
 import { createClient, type SupabaseClient } from "@supabase/supabase-js";
 import { Activity, Building2, Clapperboard, Film, LayoutDashboard, LogOut, Plus, QrCode, RefreshCw, CalendarDays, Search, ShieldCheck, Copy, ExternalLink, X, Save, UserRound, Phone, Mail, Clock3, ListChecks, ClipboardList, MapPin } from "lucide-react";
 import "./styles.css";
@@ -107,6 +107,9 @@ export default function App() {
   const [returnToCampaignId, setReturnToCampaignId] = useState<string | null>(null);
   const [locationPickerSearch, setLocationPickerSearch] = useState("");
   const [qrDraft, setQrDraft] = useState<RecordRow>({});
+  const [qrVendors, setQrVendors] = useState<RecordRow[]>([]);
+  const [qrVendorReady, setQrVendorReady] = useState(false);
+  const qrVendorRequest = useRef(0);
   const [qrFilters, setQrFilters] = useState({ purpose: "", campaign_id: "", venue_id: "", is_active: "" });
   const [taskSchema, setTaskSchema] = useState({ progress: false, verification: false });
   const [taskSchemaLoaded, setTaskSchemaLoaded] = useState(false);
@@ -802,11 +805,13 @@ export default function App() {
     return null;
   };
 
-  function openQrEditor(row: RecordRow) {
+  async function openQrEditor(row: RecordRow) {
     const raw = (rows["QR Manager"] || []).find(item => item.id === row.id) || row;
     const linkedSource = (rows["QR Sources"] || []).find(item => String(item.id) === String(raw.interaction_source_id));
     const sourceMismatch = linkedSource && String(linkedSource.campaign_id) !== String(raw.campaign_id);
+    const request = ++qrVendorRequest.current;
     setSelectedQr(raw);
+    setQrVendorReady(false);
     setQrDraft({
       ...raw,
       interaction_source_id: sourceMismatch ? "" : raw.interaction_source_id,
@@ -817,6 +822,15 @@ export default function App() {
     });
     setError("");
     setNotice("");
+    if (!db) return;
+    const [vendors, assigned] = await Promise.all([
+      db.from("qr_vendors").select("id,name").order("name"),
+      db.from("qr_codes").select("vendor_id").eq("id", raw.id).maybeSingle(),
+    ]);
+    if (request !== qrVendorRequest.current || vendors.error || assigned.error) return;
+    setQrVendors(vendors.data ?? []);
+    setQrDraft(current => current.id === raw.id ? { ...current, vendor_id: assigned.data?.vendor_id ?? "" } : current);
+    setQrVendorReady(true);
   }
 
   async function saveQr(e: FormEvent) {
@@ -843,10 +857,21 @@ export default function App() {
       expires_at: nullable(qrDraft.expires_at) ? new Date(qrDraft.expires_at).toISOString() : null,
       max_uses: nullable(qrDraft.max_uses) === null ? null : Number(qrDraft.max_uses),
       is_active: qrDraft.is_active === true,
+      ...(qrVendorReady ? { vendor_id: qrDraft.purpose === "vendor" ? nullable(qrDraft.vendor_id) : null } : {}),
     };
     if (payload.max_uses !== null && (!Number.isInteger(payload.max_uses) || payload.max_uses < 1)) { setError("Maximum uses must be a positive whole number, or leave it blank for unlimited."); return; }
     setBusy(true); setError(""); setNotice("");
     try {
+      const newVendorName = String(qrDraft.new_vendor_name ?? "").trim();
+      if (qrVendorReady && qrDraft.purpose === "vendor" && newVendorName) {
+        const { error: createError } = await db.from("qr_vendors")
+          .upsert({ name: newVendorName }, { onConflict: "name_key", ignoreDuplicates: true });
+        if (createError) throw createError;
+        const { data: vendor, error: findError } = await db.from("qr_vendors")
+          .select("id").eq("name_key", newVendorName.toLowerCase()).single();
+        if (findError) throw findError;
+        payload.vendor_id = vendor.id;
+      }
       const { data: savedRows, error: saveError } = await db.from("qr_codes").update(payload).eq("id", selectedQr.id).select("id");
       if (saveError) setError("Could not save QR: " + saveError.message);
       else if (!savedRows || savedRows.length === 0) setError("No QR record was updated. Your admin session may have expired, or the database policy blocked this change. Refresh the page and sign in again.");
@@ -1062,6 +1087,14 @@ export default function App() {
           <div className="qr-fields">
             <label>QR display name<input required maxLength={120} placeholder="e.g. Sri Murugan Tea Stall – T. Nagar" value={qrDraft.display_name || ""} onChange={e => setQrDraft({...qrDraft,display_name:e.target.value})}/></label>
             <div className="qr-field-row"><label>Purpose<select value={qrDraft.purpose || "general"} onChange={e => setQrDraft({...qrDraft,purpose:e.target.value})}>{[["vendor","Vendor / shop"],["mall","Mall"],["friend_invite","Friend invite"],["hunt_location","Hunt location"],["general","General"]].map(([v,t])=><option key={v} value={v}>{t}</option>)}</select></label><label>QR type<input value={qrDraft.qr_type || "generic"} onChange={e => setQrDraft({...qrDraft,qr_type:e.target.value})}/></label></div>
+            {qrVendorReady && qrDraft.purpose === "vendor" && <>
+              <label>Vendor business<select value={qrDraft.vendor_id || ""} onChange={e => setQrDraft({...qrDraft,vendor_id:e.target.value,new_vendor_name:""})}>
+                <option value="">No vendor assigned</option>
+                {qrVendors.map(vendor => <option key={vendor.id} value={vendor.id}>{vendor.name}</option>)}
+              </select><small className="field-help">Select the same business for every branch or stall that should count as one vendor.</small></label>
+              {!qrDraft.vendor_id && <label>Or register a new vendor<input maxLength={120} value={qrDraft.new_vendor_name || ""} onChange={e => setQrDraft({...qrDraft,new_vendor_name:e.target.value})}/></label>}
+            </>}
+            <button type="button" className="secondary" onClick={() => { void navigator.clipboard.writeText(String(selectedQr.id)); setNotice("QR record ID copied for task setup."); }}>Copy QR record ID for tasks</button>
             <label>Campaign<select required value={qrDraft.campaign_id || ""} onChange={e => { const campaignId = e.target.value; const currentSource = (rows["QR Sources"] || []).find(source => String(source.id) === String(qrDraft.interaction_source_id)); setQrDraft({...qrDraft,campaign_id:campaignId,interaction_source_id:currentSource && String(currentSource.campaign_id) === String(campaignId) ? currentSource.id : ""}); }}><option value="">Select campaign…</option>{(rows.Campaigns || []).map(c=><option key={c.id} value={c.id}>{c.name}</option>)}</select></label>
             <label>Interaction source<select required value={qrDraft.interaction_source_id || ""} onChange={e => { const sourceId = e.target.value; const source = (rows["QR Sources"] || []).find(item => String(item.id) === String(sourceId)); const linkedLocation = source?.location_id ? (rows["Campaign Locations"] || []).find(item => String(item.id) === String(source.location_id)) : null; setQrDraft({...qrDraft,interaction_source_id:sourceId,campaign_id:source?.campaign_id || qrDraft.campaign_id,venue_id:linkedLocation?.venue_id || ""}); }}><option value="">Select source from this campaign…</option>{(rows["QR Sources"] || []).filter(src => String(src.campaign_id) === String(qrDraft.campaign_id)).map(src=><option key={src.id} value={src.id}>{src.name} · {src.source_type} · {src.points} pts</option>)}</select><small className="field-help">Sources are filtered to the selected campaign. If the source is linked to a campaign location with a venue, that venue is prefilled below.</small></label>
             <div className="qr-field-row"><label>Venue / shop / mall<select value={qrDraft.venue_id || ""} onChange={e => setQrDraft({...qrDraft,venue_id:e.target.value})}><option value="">No venue linked</option>{(rows.Venues || []).map(v=><option key={v.id} value={v.id}>{v.name}{v.city ? " — " + v.city : ""}</option>)}</select></label><label>Hunt / mission<select value={qrDraft.hunt_id || ""} onChange={e => setQrDraft({...qrDraft,hunt_id:e.target.value})}><option value="">No hunt linked</option>{(rows["Events & Hunts"] || []).map(h=><option key={h.id} value={h.id}>{h.name}</option>)}</select></label></div>

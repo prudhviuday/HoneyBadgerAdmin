@@ -158,6 +158,17 @@ export function ActivityTasksPanel({ db, campaigns, onRefresh }: { db: SupabaseC
     } catch (e: any) {
       if (supportsVerificationConfig) { setError(e?.message || "Verifier/UI settings must be valid JSON objects."); return; }
     }
+    if (verificationAction === "recorded_qr_scan" && parsedVerificationConfig.kind === "vendor_hunt"
+        && progressMode !== "distinct_entities") {
+      setError("Vendor hunts must count distinct vendors."); return;
+    }
+    if (verificationAction === "recorded_qr_scan" && parsedVerificationConfig.kind === "vr_booth") {
+      const codes = Array.isArray(parsedVerificationConfig.qr_ids) ? parsedVerificationConfig.qr_ids : [parsedVerificationConfig.qr_id];
+      const uuid = /^[0-9a-f]{8}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{12}$/i;
+      if (targetNumber !== 1 || !codes.length || codes.some(code => typeof code !== "string" || !uuid.test(code))) {
+        setError("Set the VR target to 1 and add at least one dedicated booth QR record ID."); return;
+      }
+    }
     if (uiComponent === "open_url" || uiComponent === "video_link") {
       try {
         const url = new URL(String(parsedUiConfig.url || ""));
@@ -316,6 +327,20 @@ export function ActivityTasksPanel({ db, campaigns, onRefresh }: { db: SupabaseC
           </select></label>
           {uiComponentOptions.find(option => option.key === uiComponent)?.description && <small className="activity-task-help">{uiComponentOptions.find(option => option.key === uiComponent)?.description}</small>}
           <small className="activity-task-help">A video link is presentation only. Verifying a watch requires trusted watch evidence.</small>
+          {uiComponentOptions.some(option => option.key === "qr_map") && <div className="form-actions">
+            <button type="button" className="secondary" onClick={() => {
+              setVerificationAction("recorded_qr_scan"); setUiComponent("qr_map");
+              setActivityTypeId(String(categories.find(item => item.code === "qr_scan_task_verified")?.id ?? ""));
+              setProgressMode("distinct_entities"); setTarget("3");
+              setVerificationConfigText(JSON.stringify({ kind: "vendor_hunt" }, null, 2));
+            }}>Use three-vendor hunt rules</button>
+            <button type="button" className="secondary" onClick={() => {
+              setVerificationAction("recorded_qr_scan"); setUiComponent("qr_map");
+              setActivityTypeId(String(categories.find(item => item.code === "qr_scan_task_verified")?.id ?? ""));
+              setProgressMode("event_count"); setTarget("1");
+              setVerificationConfigText(JSON.stringify({ kind: "vr_booth", qr_ids: [] }, null, 2));
+            }}>Use VR booth rules</button>
+          </div>}
           <label>Verifier settings (JSON)<textarea value={verificationConfigText} onChange={e => setVerificationConfigText(e.target.value)} rows={3} spellCheck={false} placeholder='{"purpose":"vendor","venue_id":"...","scan_lookback_seconds":120}' /></label>
           <small className="activity-task-help">Optional settings narrow the server-verified evidence; they do not prove completion.</small>
           <label>UI settings (JSON)<textarea value={uiConfigText} onChange={e => setUiConfigText(e.target.value)} rows={3} spellCheck={false} placeholder='{"url":"https://...","button_label":"Watch trailer"}' /></label>
