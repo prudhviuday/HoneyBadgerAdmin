@@ -816,11 +816,15 @@ export default function App() {
     const raw = (rows["QR Manager"] || []).find(item => item.id === row.id) || row;
     const linkedSource = (rows["QR Sources"] || []).find(item => String(item.id) === String(raw.interaction_source_id));
     const sourceMismatch = linkedSource && String(linkedSource.campaign_id) !== String(raw.campaign_id);
-    const linkedLocation = linkedSource?.location_id ? (rows["Campaign Locations"] || []).find(item => String(item.id) === String(linkedSource.location_id)) : null;
+    const linkedLocation = (linkedSource?.location_id ? (rows["Campaign Locations"] || []).find(item => String(item.id) === String(linkedSource.location_id)) : null)
+      || (row.location_id ? (rows["Campaign Locations"] || []).find(item => String(item.id) === String(row.location_id)) : null);
+    const locationMatchesSource = linkedSource?.location_id && linkedLocation
+      ? String(linkedSource.location_id) === String(linkedLocation.id)
+      : !!row.location_id && !!linkedLocation;
     setSelectedQr(raw);
     setQrDraft({
       ...raw,
-      interaction_source_id: sourceMismatch || !linkedLocation ? "" : raw.interaction_source_id,
+      interaction_source_id: sourceMismatch || !locationMatchesSource ? "" : raw.interaction_source_id,
       location_id: linkedLocation?.id || "",
       location_name: linkedLocation?.name || "Not assigned",
       display_name: raw.display_name || row.source_name || "",
@@ -942,7 +946,7 @@ export default function App() {
       qr_type: qrDraft.qr_type,
       campaign_id: qrDraft.campaign_id,
       interaction_source_id: qrDraft.interaction_source_id,
-      venue_id: nullable(qrDraft.venue_id),
+      venue_id: linkedLocation?.venue_id || null,
       inviter_user_id: nullable(qrDraft.inviter_user_id),
       referral_code: nullable(qrDraft.referral_code),
       hunt_id: nullable(qrDraft.hunt_id),
@@ -1189,7 +1193,7 @@ export default function App() {
             <label>Campaign<select required value={qrDraft.campaign_id || ""} onChange={e => { const campaignId = e.target.value; const currentSource = (rows["QR Sources"] || []).find(source => String(source.id) === String(qrDraft.interaction_source_id)); setQrDraft({...qrDraft,campaign_id:campaignId,interaction_source_id:currentSource && String(currentSource.campaign_id) === String(campaignId) ? currentSource.id : ""}); }}><option value="">Select campaign…</option>{(rows.Campaigns || []).map(c=><option key={c.id} value={c.id}>{c.name}</option>)}</select></label>
              <label>Campaign location<input readOnly value={qrDraft.location_name || "Not assigned — choose a location-linked source below"}/><small className="field-help">The selected map pin is the location used by scan tracking and producer analytics.</small></label>
              <label>Interaction source<select required value={qrDraft.interaction_source_id || ""} onChange={e => { const sourceId = e.target.value; const source = (rows["QR Sources"] || []).find(item => String(item.id) === String(sourceId)); const linkedLocation = source?.location_id ? (rows["Campaign Locations"] || []).find(item => String(item.id) === String(source.location_id)) : null; setQrDraft({...qrDraft,interaction_source_id:sourceId,campaign_id:source?.campaign_id || qrDraft.campaign_id,venue_id:linkedLocation?.venue_id || "",location_id:linkedLocation?.id || "",location_name:linkedLocation?.name || "Not assigned"}); }}><option value="">Select a location-linked source from this campaign…</option>{(rows["QR Sources"] || []).filter(src => String(src.campaign_id) === String(qrDraft.campaign_id) && !!src.location_id && src.is_active !== false && (rows["Campaign Locations"] || []).some(location => String(location.id) === String(src.location_id) && String(location.campaign_id) === String(qrDraft.campaign_id) && location.is_active !== false)).map(src=><option key={src.id} value={src.id}>{src.name} · {(rows["Campaign Locations"] || []).find(location => String(location.id) === String(src.location_id))?.name || "Location"} · {src.points} pts</option>)}</select><small className="field-help">Only sources attached to an active campaign map pin are available. Select one to assign or change this QR's placement.</small></label>
-            <div className="qr-field-row"><label>Venue / shop / mall<select value={qrDraft.venue_id || ""} onChange={e => setQrDraft({...qrDraft,venue_id:e.target.value})}><option value="">No venue linked</option>{(rows.Venues || []).map(v=><option key={v.id} value={v.id}>{v.name}{v.city ? " — " + v.city : ""}</option>)}</select></label><label>Hunt / mission<select value={qrDraft.hunt_id || ""} onChange={e => setQrDraft({...qrDraft,hunt_id:e.target.value})}><option value="">No hunt linked</option>{(rows["Events & Hunts"] || []).map(h=><option key={h.id} value={h.id}>{h.name}</option>)}</select></label></div>
+             <label>Hunt / mission<select value={qrDraft.hunt_id || ""} onChange={e => setQrDraft({...qrDraft,hunt_id:e.target.value})}><option value="">No hunt linked</option>{(rows["Events & Hunts"] || []).map(h=><option key={h.id} value={h.id}>{h.name}</option>)}</select></label>
             <label>Inviter user<select value={qrDraft.inviter_user_id || ""} onChange={e => setQrDraft({...qrDraft,inviter_user_id:e.target.value})}><option value="">No inviter linked</option>{(rows["QR Profiles"] || []).map(p=><option key={p.user_id} value={p.user_id}>{p.display_name || p.user_id}</option>)}</select></label>
             <label>Referral code<input value={qrDraft.referral_code || ""} onChange={e => setQrDraft({...qrDraft,referral_code:e.target.value})} placeholder="Optional referral code"/></label>
             <div className="qr-field-row"><label>Starts at<input type="datetime-local" value={qrDraft.starts_at || ""} onChange={e => setQrDraft({...qrDraft,starts_at:e.target.value})}/></label><label>Expires at<input type="datetime-local" value={qrDraft.expires_at || ""} onChange={e => setQrDraft({...qrDraft,expires_at:e.target.value})}/></label></div>
