@@ -865,12 +865,13 @@ export default function App() {
       const publicCode = String(result.data || "").trim();
       if (!publicCode) throw new Error("The QR creation function did not return a public code.");
 
-      const { data: createdQr, error: qrError } = await db
+      const { data: createdQrData, error: qrError } = await db
         .from("qr_codes")
         .select(DATA_COLUMNS["QR Manager"])
         .eq("public_code", publicCode)
         .single();
-      if (qrError || !createdQr) throw qrError || new Error("The QR was created, but its record could not be loaded for preview.");
+      if (qrError || !createdQrData) throw qrError || new Error("The QR was created, but its record could not be loaded for preview.");
+      const createdQr = createdQrData as unknown as RecordRow;
 
       const { data: sourceRows, error: sourceError } = await db
         .from("interaction_sources")
