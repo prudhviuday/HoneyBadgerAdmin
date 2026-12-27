@@ -666,15 +666,20 @@ export default function App() {
     return [...points, ...venues].filter(result => !query || result.searchText.includes(query)).slice(0, 8);
   }, [rows, locationPickerSearch]);
 
-  const visibleRows = useMemo(() => {
+  const sectionRows = useMemo(() => {
     const base = rows[section] || [];
+    const byId = (values: RecordRow[] = [], key = "id") => new Map(values.map(value => [value[key], value]));
+    const campaignsById = byId(rows.Campaigns);
+    const moviesById = byId(rows.Movies);
+    const venuesById = byId(rows.Venues);
+    const clientsById = byId(rows.Clients);
     if (section === "Venues") {
       return base.map(venue => {
         const locationLinks = (rows["Campaign Locations"] || []).filter(location => location.venue_id === venue.id);
         const qrLinks = (rows["QR Manager"] || []).filter(qr => qr.venue_id === venue.id && qr.campaign_id);
         const campaignIds = Array.from(new Set([...locationLinks.map(location => location.campaign_id), ...qrLinks.map(qr => qr.campaign_id)].filter(Boolean)));
-        const linkedCampaigns = campaignIds.map(id => (rows.Campaigns || []).find(campaign => campaign.id === id)).filter((campaign): campaign is RecordRow => Boolean(campaign));
-        const movieTitles = Array.from(new Set(linkedCampaigns.map(campaign => (rows.Movies || []).find(movie => movie.id === campaign.movie_id)?.title).filter(Boolean)));
+        const linkedCampaigns = campaignIds.map(id => campaignsById.get(id)).filter((campaign): campaign is RecordRow => Boolean(campaign));
+        const movieTitles = Array.from(new Set(linkedCampaigns.map(campaign => moviesById.get(campaign.movie_id)?.title).filter(Boolean)));
         return {
           ...venue,
           linked_movies: movieTitles.join(" · ") || "Not linked to a movie yet",
@@ -682,79 +687,85 @@ export default function App() {
           linked_locations: locationLinks.length,
           coordinates: venue.latitude != null && venue.longitude != null ? Number(venue.latitude).toFixed(5) + ", " + Number(venue.longitude).toFixed(5) : "Coordinates not saved",
         };
-      }).filter(row => JSON.stringify(row).toLowerCase().includes(search.toLowerCase()));
+      });
     }
     if (section === "Activations") {
       return base.map(row => {
-        const campaign = (rows.Campaigns || []).find(item => item.id === row.campaign_id);
-        const venue = (rows.Venues || []).find(item => item.id === row.venue_id);
+        const campaign = campaignsById.get(row.campaign_id);
+        const venue = venuesById.get(row.venue_id);
         return { ...row, campaign_name: campaign?.name || row.campaign_id, venue_name: venue?.name || row.venue_name || "—" };
-      }).filter(row => JSON.stringify(row).toLowerCase().includes(search.toLowerCase()));
+      });
     }
     if (section === "Leads") {
       return base.map(row => ({
         ...row,
-        campaign_name: (rows.Campaigns || []).find(item => item.id === row.campaign_id)?.name || row.campaign_id,
+        campaign_name: campaignsById.get(row.campaign_id)?.name || row.campaign_id,
         activation_name: (rows.Activations || []).find(item => item.id === row.activation_id)?.name || "—",
-      })).filter(row => JSON.stringify(row).toLowerCase().includes(search.toLowerCase()));
+      }));
     }
     if (section === "Invoices") {
       return base.map(row => ({
         ...row,
-        client_name: (rows.Clients || []).find(item => item.id === row.client_id)?.name || "—",
-        campaign_name: (rows.Campaigns || []).find(item => item.id === row.campaign_id)?.name || "—",
-      })).filter(row => JSON.stringify(row).toLowerCase().includes(search.toLowerCase()));
+        client_name: clientsById.get(row.client_id)?.name || "—",
+        campaign_name: campaignsById.get(row.campaign_id)?.name || "—",
+      }));
     }
     if (section === "Expenses") {
-      return base.map(row => ({ ...row, campaign_name: (rows.Campaigns || []).find(item => item.id === row.campaign_id)?.name || row.campaign_id }))
-        .filter(row => JSON.stringify(row).toLowerCase().includes(search.toLowerCase()));
+      return base.map(row => ({ ...row, campaign_name: campaignsById.get(row.campaign_id)?.name || row.campaign_id }));
     }
     if (section === "Campaign Locations") {
       return base.map(location => {
-        const campaign = (rows.Campaigns || []).find(item => item.id === location.campaign_id);
-        const movie = (rows.Movies || []).find(item => item.id === campaign?.movie_id);
-        const venue = (rows.Venues || []).find(item => item.id === location.venue_id);
+        const campaign = campaignsById.get(location.campaign_id);
+        const movie = moviesById.get(campaign?.movie_id);
+        const venue = venuesById.get(location.venue_id);
         return { ...location, campaign_name: campaign?.name || "Unknown campaign", movie_title: movie?.title || "No movie linked", venue_name: venue ? venue.name + (venue.city ? " · " + venue.city : "") : "Map point only" };
-      }).filter(row => JSON.stringify(row).toLowerCase().includes(search.toLowerCase()));
+      });
     }
     if (section === "Movies") {
-      return base.map(row => ({ ...row, client_name: (rows.Clients || []).find(client => client.id === row.client_id)?.name || "—" }))
-        .filter(row => JSON.stringify(row).toLowerCase().includes(search.toLowerCase()));
+      return base.map(row => ({ ...row, client_name: clientsById.get(row.client_id)?.name || "—" }));
     }
     if (section === "Campaigns") {
       return base.map(row => {
-        const movie = (rows.Movies || []).find(item => item.id === row.movie_id);
+        const movie = moviesById.get(row.movie_id);
         const client = (rows.Clients || []).find(item => item.id === (row.client_id || movie?.client_id));
         return { ...row, movie_title: movie?.title || "No movie linked", client_name: client?.name || "—" };
-      }).filter(row => JSON.stringify(row).toLowerCase().includes(search.toLowerCase()));
+      });
     }
-    if (section !== "QR Manager") return base.filter(row => JSON.stringify(row).toLowerCase().includes(search.toLowerCase()));
-    const sources = rows["QR Sources"] || [];
-    const profiles = rows["QR Profiles"] || [];
-    const campaigns = rows.Campaigns || [];
-    const venues = rows.Venues || [];
-    const hunts = rows["Events & Hunts"] || [];
+    if (section !== "QR Manager") return base;
+    const sources = byId(rows["QR Sources"]);
+    const profiles = byId(rows["QR Profiles"], "user_id");
+    const hunts = byId(rows["Events & Hunts"]);
     return base.map((qr): RecordRow => {
-      const source = sources.find(item => item.id === qr.interaction_source_id);
-      const profile = profiles.find(item => item.user_id === qr.inviter_user_id);
-      const campaign = campaigns.find(item => item.id === qr.campaign_id);
-      const venue = venues.find(item => item.id === qr.venue_id);
-      const hunt = hunts.find(item => item.id === qr.hunt_id);
+      const source = sources.get(qr.interaction_source_id);
+      const profile = profiles.get(qr.inviter_user_id);
+      const campaign = campaignsById.get(qr.campaign_id);
+      const venue = venuesById.get(qr.venue_id);
+      const hunt = hunts.get(qr.hunt_id);
       return { ...qr, display_name: qr.display_name || source?.name || "Unnamed QR", source_name: source?.name || "", source_type: source?.source_type || "", campaign_name: campaign?.name || qr.campaign_id, venue_name: venue?.name || "", inviter_name: profile?.display_name || "", hunt_name: hunt?.name || "" };
-    }).filter(row => {
-      if (!JSON.stringify(row).toLowerCase().includes(search.toLowerCase())) return false;
+    });
+  }, [rows, section]);
+
+  const searchRows = useMemo(() => sectionRows.map(row => ({ row, text: JSON.stringify(row).toLowerCase() })), [sectionRows]);
+  const visibleRows = useMemo(() => {
+    const query = search.toLowerCase();
+    return searchRows.filter(({ row, text }) => {
+      if (!text.includes(query)) return false;
+      if (section !== "QR Manager") return true;
       if (qrFilters.purpose && String(row.purpose ?? "") !== qrFilters.purpose) return false;
       if (qrFilters.campaign_id && (qrFilters.campaign_id === "__unassigned__" ? row.campaign_id != null : String(row.campaign_id ?? "") !== qrFilters.campaign_id)) return false;
       if (qrFilters.venue_id && (qrFilters.venue_id === "__unassigned__" ? row.venue_id != null : String(row.venue_id ?? "") !== qrFilters.venue_id)) return false;
       if (qrFilters.is_active !== "" && String(row.is_active ?? "") !== qrFilters.is_active) return false;
       return true;
-    });
-  }, [rows, section, search, qrFilters]);
+    }).map(item => item.row);
+  }, [searchRows, section, search, qrFilters]);
   const total = (name: string) => loadedTables[name] ? (rows[name] || []).length : (rowCounts[name] ?? 0);
-  const mismatchedQrRecords = (rows["QR Manager"] || []).filter(qr => {
-    const source = (rows["QR Sources"] || []).find(item => String(item.id) === String(qr.interaction_source_id));
-    return source && String(source.campaign_id) !== String(qr.campaign_id);
-  });
+  const mismatchedQrRecords = useMemo(() => {
+    const sources = new Map((rows["QR Sources"] || []).map(source => [String(source.id), source]));
+    return (rows["QR Manager"] || []).filter(qr => {
+      const source = sources.get(String(qr.interaction_source_id));
+      return source && String(source.campaign_id) !== String(qr.campaign_id);
+    });
+  }, [rows]);
 
   function openRecordEditor(row: RecordRow) {
     const raw = (rows[section] || []).find(item => item.id === row.id) || row;

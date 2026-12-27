@@ -311,7 +311,11 @@ export function ActivityTasksPanel({ db, campaigns, onRefresh }: { db: SupabaseC
   }
 
   const pretty = (value: unknown) => String(value ?? "—").replace(/_/g, " ").replace(/\b\w/g, letter => letter.toUpperCase());
-  const visibleEvents = events.filter(event => JSON.stringify(event).toLowerCase().includes(filter.toLowerCase()));
+  const searchableEvents = useMemo(() => events.map(event => ({ event, text: JSON.stringify(event).toLowerCase() })), [events]);
+  const visibleEvents = useMemo(() => {
+    const query = filter.toLowerCase();
+    return query ? searchableEvents.filter(item => item.text.includes(query)).map(item => item.event) : events;
+  }, [events, filter, searchableEvents]);
   const eventNumber = (event: RecordRow) => event.activity_number ?? event.id;
   const eventCode = (event: RecordRow) => categories.find(item => item.id === Number(event.event_type_id))?.code || event.event_type || "Unknown activity";
 

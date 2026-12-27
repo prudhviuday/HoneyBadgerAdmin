@@ -2,7 +2,7 @@ name: HoneyBadgerAdmin build
 
 on:
   push:
-    branches: [main]
+    branches: [main, feature/organic-orange-heatmap]
   pull_request:
     branches: [main]
   workflow_dispatch:
