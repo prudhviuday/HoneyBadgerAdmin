@@ -117,6 +117,8 @@ export default function App() {
   const [lookupLoaded, setLookupLoaded] = useState({ qr: false, categories: false });
   const [venueCoordinatesAvailable, setVenueCoordinatesAvailable] = useState(false);
   const [moviePosterGalleryAvailable, setMoviePosterGalleryAvailable] = useState(false);
+  const [movieDetailsAvailable, setMovieDetailsAvailable] = useState(false);
+  const [movieDetailsChecked, setMovieDetailsChecked] = useState(false);
   const [loadedTables, setLoadedTables] = useState<Record<string, boolean>>({});
   const [rowCounts, setRowCounts] = useState<Record<string, number>>({});
   const [countsLoaded, setCountsLoaded] = useState(false);
@@ -164,7 +166,8 @@ export default function App() {
   async function loadData(client = db, force = true) {
     if (!client) return;
     const requiredNames = TABLE_DEPENDENCIES[section] || [];
-    const namesToLoad = requiredNames.filter(name => force || !loadedTables[name]);
+    const namesToLoad = requiredNames.filter(name => force || !loadedTables[name]
+      || (name === "Movies" && section === "Movies" && !movieDetailsChecked));
     const needsVenues = namesToLoad.includes("Venues");
     let supportsVenueCoordinates = venueCoordinatesAvailable;
     if (needsVenues) {
@@ -176,12 +179,21 @@ export default function App() {
     }
 
     let supportsMoviePosterGallery = moviePosterGalleryAvailable;
+    let supportsMovieDetails = movieDetailsAvailable;
     if (namesToLoad.includes("Movies")) {
       // The poster gallery column is an additive migration. Keep the Movies panel usable
       // against older production schemas while the migration is pending.
-      const probe = await client.from("movies").select("poster_urls").limit(1);
-      supportsMoviePosterGallery = !probe.error;
+      const [posterProbe, detailsProbe] = await Promise.all([
+        client.from("movies").select("poster_urls").limit(1),
+        section === "Movies" ? client.from("movies").select("synopsis,genre,directors,cast_names,still_urls").limit(1) : null,
+      ]);
+      supportsMoviePosterGallery = !posterProbe.error;
       setMoviePosterGalleryAvailable(supportsMoviePosterGallery);
+      if (detailsProbe) {
+        supportsMovieDetails = !detailsProbe.error;
+        setMovieDetailsAvailable(supportsMovieDetails);
+        setMovieDetailsChecked(true);
+      }
     }
 
     const pageSize = 500;
@@ -190,11 +202,12 @@ export default function App() {
       if (!sectionInfo?.table) return { name, data: [] as RecordRow[], count: null as number | null, error: new Error("No table mapping exists.") };
       const allRows: RecordRow[] = [];
       const baseColumns = DATA_COLUMNS[name] || "*";
-      const selection = name === "Venues" && !supportsVenueCoordinates
+      let selection = name === "Venues" && !supportsVenueCoordinates
         ? baseColumns.replace(",latitude,longitude", "")
         : name === "Movies" && !supportsMoviePosterGallery
           ? baseColumns.replace(",poster_urls", "")
           : baseColumns;
+      if (name === "Movies" && section === "Movies" && supportsMovieDetails) selection += ",synopsis,genre,directors,cast_names,still_urls";
       let count: number | null = null;
       for (let offset = 0; ; offset += pageSize) {
         const { data, error, count: pageCount } = await client.from(sectionInfo.table)
@@ -329,6 +342,27 @@ export default function App() {
       if (moviePosterGalleryAvailable) payload.poster_urls = uniquePosterUrls;
       else delete payload.poster_urls;
       optionalFields(payload, ["language", "release_date", "trailer_url", "notes"]);
+      if (movieDetailsAvailable) {
+        const list = (value: unknown) => [...new Set((Array.isArray(value) ? value : String(value ?? "").split(/\r?\n/))
+          .map(item => String(item).trim()).filter(Boolean))];
+        optionalFields(payload, ["synopsis", "genre"]);
+        payload.directors = list(payload.directors);
+        payload.cast_names = list(payload.cast_names);
+        payload.still_urls = list(payload.still_urls);
+        if (payload.directors.length > 12 || payload.cast_names.length > 40 || payload.still_urls.length > 20) {
+          setError("Enter up to 12 directors, 40 cast names and 20 film stills."); return;
+        }
+        if (payload.still_urls.some((item: string) => {
+          try {
+            const url = new URL(item);
+            return url.protocol !== "https:" || Boolean(url.username || url.password);
+          } catch { return true; }
+        })) {
+          setError("Enter one valid HTTPS image URL per line for film stills."); return;
+        }
+      } else {
+        for (const field of ["synopsis", "genre", "directors", "cast_names", "still_urls"]) delete payload[field];
+      }
       payload.active = payload.active !== false;
     }
     if (section === "Clients") {
@@ -666,7 +700,7 @@ export default function App() {
     return [...points, ...venues].filter(result => !query || result.searchText.includes(query)).slice(0, 8);
   }, [rows, locationPickerSearch]);
 
-  const sectionRows = useMemo(() => {
+  const sectionRows = useMemo<RecordRow[]>(() => {
     const base = rows[section] || [];
     const byId = (values: RecordRow[] = [], key = "id") => new Map(values.map(value => [value[key], value]));
     const campaignsById = byId(rows.Campaigns);
@@ -924,6 +958,22 @@ export default function App() {
             </div>)}
           </div>
           <label>Official trailer URL<input type="url" value={draft.trailer_url || ""} onChange={e => setDraft({...draft,trailer_url:e.target.value})} placeholder="https://youtube.com/…"/></label>
+          {movieDetailsAvailable ? <fieldset className="movie-poster-editor">
+            <legend>Public movie details</legend>
+            <label>Genre<input maxLength={120} value={draft.genre || ""} onChange={e => setDraft({...draft, genre:e.target.value})} /></label>
+            <label>Synopsis<textarea rows={4} maxLength={4000} value={draft.synopsis || ""} onChange={e => setDraft({...draft, synopsis:e.target.value})} /></label>
+            {([
+              ["directors", "Directors", "One director per line"],
+              ["cast_names", "Cast", "One cast name per line"],
+              ["still_urls", "Film still image URLs", "One HTTPS image URL per line, in display order"],
+            ] as const).map(([field, title, hint]) => (
+              <label key={field}>{title}<textarea rows={3}
+                value={Array.isArray(draft[field]) ? draft[field].join("\n") : draft[field] || ""}
+                onChange={e => setDraft({...draft, [field]:e.target.value})} />
+                <small className="field-help">{hint}</small>
+              </label>
+            ))}
+          </fieldset> : <small className="field-help">Extra public movie details become available after the movie-details migration is applied.</small>}
           <label>Internal notes<textarea value={draft.notes || ""} onChange={e => setDraft({...draft,notes:e.target.value})} rows={2} placeholder="Optional production or campaign notes"/></label>
           <label className="inline-check"><input type="checkbox" checked={draft.active !== false} onChange={e => setDraft({...draft,active:e.target.checked})}/> Movie is active</label>
         </>}
